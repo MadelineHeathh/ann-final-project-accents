@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+checkpoints/
+*.ckpt
+*.pt
+*.pth
+
+# dataset (downloaded via kagglehub into the user cache, never into this repo,
+# but ignore just in case someone points --data-root at a local copy)
+data/
+*.WAV
+*.WAV.wav
+
+.DS_Store
