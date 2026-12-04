@@ -1,9 +1,22 @@
 # TIMIT Dialect Region Classification
 
-Predict which US dialect region a speaker is from, using the DARPA TIMIT
-corpus. 630 speakers, 6,300 recordings, 8 dialect regions in the raw data
-(DR1-DR8); DR8 ("Army Brat" - speakers who moved around growing up, not a
-real region) is dropped by default, leaving **7 classes**:
+Can a neural network tell which US dialect region a speaker is from? We
+classify speech from the DARPA TIMIT corpus into **7 dialect regions** using
+a CNN + Transformer trained from scratch on log-mel spectrograms, and compare
+it against a CNN-only model (same CNN, mean pooling instead of the
+transformer) and non-neural baselines (majority class, MFCC features with
+logistic regression or an SVM).
+
+**Blog post:** BLOG_LINK_HERE
+
+## Dataset
+
+**DARPA TIMIT Acoustic-Phonetic Continuous Speech Corpus**, Kaggle mirror:
+https://www.kaggle.com/datasets/mfekadu/darpa-timit-acousticphonetic-continuous-speech
+
+630 speakers, 6,300 recordings, 8 dialect regions in the raw data (DR1-DR8).
+DR8 ("Army Brat": speakers who moved around growing up, not a real region)
+is dropped by default, leaving **7 classes**:
 
 | Code | Region |
 |------|--------|
@@ -15,19 +28,13 @@ real region) is dropped by default, leaving **7 classes**:
 | DR6 | New York City |
 | DR7 | Western |
 
-## Setup
+You don't need to download anything by hand. On first run, `src/data.py`
+(`get_data_root`) downloads the dataset with `kagglehub` (no Kaggle login
+needed, since the dataset is public) and caches it under
+`~/.cache/kagglehub/...`. It is never copied into this repo. To use a copy
+you already have, pass `--data-root /path/to/timit/data` to any script.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-Data is downloaded automatically on first run via `kagglehub` (no Kaggle
-login needed - the dataset is public) and cached under
-`~/.cache/kagglehub/...`. It is never copied into this repo.
-
-## Data
+### Data details
 
 - Labels come from the folder path: `TRAIN|TEST / DR1-DR8 / speaker ID / sentence file`.
 - Gender is the first letter of the speaker ID (`M`/`F`).
@@ -41,11 +48,16 @@ login needed - the dataset is public) and cached under
 
 ## Preprocessing
 
+All preprocessing happens on the fly in `src/data.py`; there is no separate
+preprocessing step to run.
+
 16 kHz audio, peak-normalized, padded/cropped to 4 seconds, converted to an
 80-band log-mel spectrogram (25 ms window, 10 ms hop, ~400 frames), with
 per-utterance mean/std normalization. During training only: the 4s window is
 randomly positioned (instead of centered) and SpecAugment (frequency + time
-masking) is applied.
+masking) is applied. The non-neural baselines use the same load /
+normalize / pad-or-crop steps, then compute MFCC summary statistics instead
+of a spectrogram.
 
 ## Models
 
@@ -60,25 +72,52 @@ masking) is applied.
    summary statistics (mean/std of 13 MFCCs + delta + delta-delta = 78 dims)
    with logistic regression and with an SVM.
 
-All models are trained from scratch - no pretrained weights.
+All models are trained from scratch, with no pretrained weights.
 
-## Training
+## Reproducing our results
+
+Run everything from the repo root. Python 3.10+ is required (tested with
+3.10.5); `requirements.txt` pins the exact package versions we used.
+
+**1. Set up the environment**
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+**2. Run the non-neural baselines** (downloads the dataset on first run)
+
+```bash
+python -m src.baselines --which all --sentences all
+```
+
+**3. Train the neural models**
 
 ```bash
 python -m src.train --model cnn_transformer --epochs 30 --sentences all
 python -m src.train --model cnn_meanpool --epochs 30 --sentences all
 ```
 
-Key flags: `--model {cnn_transformer,cnn_meanpool}`, `--epochs`,
-`--sentences {all,sa,nosa}`, `--batch-size`, `--lr` (OneCycle max LR),
-`--patience` (early stopping on validation balanced accuracy). Device
-(CUDA / Apple MPS / CPU) is selected automatically. Loss is class-weighted
-cross-entropy; optimizer is AdamW with OneCycle LR (warmup + cosine decay)
-and gradient clipping.
+**4. Make the figures** (*not implemented yet*: `src/make_figures.py` is
+currently a placeholder)
 
 ```bash
-python -m src.baselines --which all --sentences all
+python -m src.make_figures
 ```
+
+Steps 2 and 3 write their outputs to `results/`. Best model weights go to
+`checkpoints/`, which is gitignored.
+
+### Training details
+
+Key `src.train` flags: `--model {cnn_transformer,cnn_meanpool}`, `--epochs`,
+`--sentences {all,sa,nosa}`, `--batch-size`, `--lr` (OneCycle max LR),
+`--patience` (early stopping on validation balanced accuracy), `--seed`
+(default 42). The device (CUDA / Apple MPS / CPU) is selected automatically.
+Loss is class-weighted cross-entropy; the optimizer is AdamW with OneCycle LR
+(warmup + cosine decay) and gradient clipping.
 
 ## Evaluation
 
@@ -86,17 +125,39 @@ Every model (neural and non-neural) is scored the same way
 (`src/evaluate.py`): clip accuracy, balanced accuracy, macro F1,
 speaker-level accuracy (average a speaker's recording probabilities, then
 predict once per speaker), male/female accuracy, and chance level. Each run
-writes a normalized confusion matrix PNG and a metrics JSON to `results/`.
+writes a normalized confusion matrix PNG (`<run>_confusion_matrix.png`) and a
+metrics JSON (`<run>_metrics.json`, which also stores the raw confusion
+matrix counts) to `results/`, for both the validation and test sets. Neural
+training runs also write a per-epoch history (`<run>_history.json`: train
+loss, validation balanced/clip accuracy, epoch time) to `results/`.
+
+## Figures
+
+Every figure in the blog post is in `blog_figures/` and is generated by
+`src/make_figures.py`. Result figures (model comparison, confusion matrix,
+training curves, gender accuracy) are built from the outputs in `results/`;
+dataset figures (speakers per region, example spectrograms) are built from the
+TIMIT data via `src/data.py`; the architecture diagram follows `src/models.py`.
+
+| Figure file | What it shows | Code that generated it |
+|-------------|---------------|------------------------|
+| | | |
+
+*Each row will link to the function in `src/make_figures.py` that generated it.*
 
 ## Repo layout
 
 ```
+blog_figures/   final figures used in the blog post (committed)
+results/        metrics JSONs, training histories, confusion matrices (committed)
+notebooks/      exploration notebooks
 src/
-  data.py       dataset indexing, splits, audio/feature pipeline
-  models.py     CNN+Transformer and CNN+mean-pool architectures
-  train.py      training loop, CLI
-  baselines.py  majority class and MFCC+LogReg/SVM baselines
-  evaluate.py   shared evaluation protocol
-results/        confusion matrices + metrics JSON (per run)
-checkpoints/    model weights (gitignored)
+  data.py          dataset download/indexing, splits, audio/feature pipeline
+  models.py        CNN+Transformer and CNN+mean-pool architectures
+  train.py         training loop, CLI
+  baselines.py     majority class and MFCC+LogReg/SVM baselines
+  evaluate.py      shared evaluation protocol
+  make_figures.py  generates every figure in blog_figures/ (placeholder)
+checkpoints/    model weights (created by train.py, gitignored)
+requirements.txt
 ```

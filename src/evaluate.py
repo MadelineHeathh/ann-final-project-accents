@@ -112,6 +112,7 @@ def save_confusion_matrix(labels, preds, path: Path, title: str):
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=150)
     plt.close(fig)
+    return cm
 
 
 def save_metrics_json(metrics: dict, path: Path):
@@ -122,6 +123,8 @@ def save_metrics_json(metrics: dict, path: Path):
 
 def evaluate_and_save(probs, labels, speakers, genders, name: str, results_dir: Path):
     metrics, preds = compute_metrics(probs, labels, speakers, genders)
-    save_confusion_matrix(labels, preds, results_dir / f"{name}_confusion_matrix.png", name)
-    save_metrics_json(metrics, results_dir / f"{name}_metrics.json")
+    cm = save_confusion_matrix(labels, preds, results_dir / f"{name}_confusion_matrix.png", name)
+    # raw counts (rows = true region, cols = predicted, in REGIONS order) so the
+    # matrix can be re-plotted later without rerunning the model
+    save_metrics_json({**metrics, "confusion_matrix": cm.tolist()}, results_dir / f"{name}_metrics.json")
     return metrics

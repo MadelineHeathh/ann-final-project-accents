@@ -1,15 +1,21 @@
+# Python / environments
 .venv/
 __pycache__/
 *.pyc
+.ipynb_checkpoints/
+
+# Model checkpoints (large; regenerate with src/train.py)
 checkpoints/
 *.ckpt
 *.pt
 *.pth
 
-# dataset (downloaded via kagglehub into the user cache, never into this repo,
+# Dataset (downloaded via kagglehub into the user cache, never into this repo,
 # but ignore just in case someone points --data-root at a local copy)
 data/
 *.WAV
 *.WAV.wav
 
 .DS_Store
+
+# blog_figures/ and results/ are committed on purpose: do NOT ignore them.

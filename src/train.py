@@ -1,7 +1,7 @@
 """Train the CNN+Transformer model or the CNN+mean-pool baseline.
 
 Example:
-    python -m src.train --model cnn_transformer --epochs 3 --sentences all
+    python -m src.train --model cnn_transformer --epochs 30 --sentences all
 """
 import argparse
 import copy
@@ -22,7 +22,7 @@ from .data import (
     TimitDataset,
 )
 from .models import build_model
-from .evaluate import run_inference, evaluate_and_save, compute_metrics
+from .evaluate import run_inference, evaluate_and_save, compute_metrics, save_metrics_json
 
 
 def get_device():
@@ -138,6 +138,7 @@ def main():
     best_state = None
     epochs_since_improve = 0
     epoch_times = []
+    history = []
 
     for epoch in range(1, args.epochs + 1):
         t0 = time.time()
@@ -154,6 +155,16 @@ def main():
             f"val_balanced_acc={val_bal_acc:.4f} | val_clip_acc={val_metrics['clip_accuracy']:.4f} | "
             f"time={epoch_time:.1f}s"
         )
+        history.append(
+            {
+                "epoch": epoch,
+                "train_loss": train_loss,
+                "val_balanced_accuracy": val_bal_acc,
+                "val_clip_accuracy": val_metrics["clip_accuracy"],
+                "epoch_time_sec": epoch_time,
+            }
+        )
+        save_metrics_json(history, results_dir / f"{run_name}_history.json")
 
         if val_bal_acc > best_val_bal_acc:
             best_val_bal_acc = val_bal_acc
