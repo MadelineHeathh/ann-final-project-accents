@@ -35,6 +35,17 @@ from .data import (
 )
 from .evaluate import evaluate_and_save
 
+# majority baseline does not use MFCC
+def majority_baseline(train_df, eval_df, results_dir: Path, split_name: str):
+    majority_region = train_df.region.value_counts().idxmax() #counts how many times each region appears, stores highest value region
+    majority_idx = REGION_TO_IDX[majority_region] # turns name to column number
+    labels = eval_df.region.map(REGION_TO_IDX).to_numpy() #answer key of true region of every recording 
+    probs = np.zeros((len(eval_df), len(REGIONS)))
+    probs[:, majority_idx] = 1.0 # returns same majority region everytime
+    speakers = eval_df.speaker.to_numpy()
+    genders = eval_df.gender.to_numpy()
+    return evaluate_and_save(probs, labels, speakers, genders, f"majority_{split_name}", results_dir)
+
 N_MFCC = 13
 
 def extract_mfcc_summary(path: str) -> np.ndarray:
@@ -58,18 +69,6 @@ def build_feature_matrix(df):
     speakers = df.speaker.to_numpy()
     genders = df.gender.to_numpy()
     return X, y, speakers, genders
-
-
-# majority baseline does not use MFCC
-def majority_baseline(train_df, eval_df, results_dir: Path, split_name: str):
-    majority_region = train_df.region.value_counts().idxmax() #counts how many times each region appears, stores highest value region
-    majority_idx = REGION_TO_IDX[majority_region] # turns name to column number
-    labels = eval_df.region.map(REGION_TO_IDX).to_numpy() #answer key of true region of every recording 
-    probs = np.zeros((len(eval_df), len(REGIONS)))
-    probs[:, majority_idx] = 1.0 # returns same majority region everytime
-    speakers = eval_df.speaker.to_numpy()
-    genders = eval_df.gender.to_numpy()
-    return evaluate_and_save(probs, labels, speakers, genders, f"majority_{split_name}", results_dir)
 
 
 def run_mfcc_baseline(train_df, val_df, test_df, results_dir: Path, classifier: str):
