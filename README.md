@@ -119,6 +119,16 @@ Key `src.train` flags: `--model {cnn_transformer,cnn_meanpool}`, `--epochs`,
 Loss is class-weighted cross-entropy; the optimizer is AdamW with OneCycle LR
 (warmup + cosine decay) and gradient clipping.
 
+## Running tests
+
+Shape tests in `tests/test_shapes.py` check that the audio pipeline and both
+models produce tensors of the expected dimensions. They generate synthetic
+audio, so they don't need the TIMIT dataset. From the repo root:
+
+```bash
+python -m pytest tests/
+```
+
 ## Evaluation
 
 Every model (neural and non-neural) is scored the same way
@@ -158,6 +168,8 @@ src/
   baselines.py     majority class and MFCC+LogReg/SVM baselines
   evaluate.py      shared evaluation protocol
   make_figures.py  generates every figure in blog_figures/ (placeholder)
+tests/
+  test_shapes.py   shape tests for the feature pipeline and models (no dataset needed)
 checkpoints/    model weights (created by train.py, gitignored)
 requirements.txt
 ```
