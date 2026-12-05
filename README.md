@@ -134,7 +134,17 @@ python -m pytest tests/
 Every model (neural and non-neural) is scored the same way
 (`src/evaluate.py`): clip accuracy, balanced accuracy, macro F1,
 speaker-level accuracy (average a speaker's recording probabilities, then
-predict once per speaker), male/female accuracy, and chance level. Each run
+predict once per speaker), male/female accuracy, and chance level.
+
+Clip accuracy, balanced accuracy, macro F1 and speaker-level accuracy also
+get **95% confidence intervals** (`ci_95` in the metrics JSON). They come from
+a speaker-level bootstrap: 1,000 times, draw the evaluation speakers with
+replacement, keep all clips of each drawn speaker, and recompute the metric;
+the interval is the 2.5th-97.5th percentile of those scores. Whole speakers
+are resampled, not single clips, because one speaker's clips are not
+independent: the test set is ~157 speakers, not ~1,570 independent samples.
+
+Each run
 writes a normalized confusion matrix PNG (`<run>_confusion_matrix.png`) and a
 metrics JSON (`<run>_metrics.json`, which also stores the raw confusion
 matrix counts) to `results/`, for both the validation and test sets. Neural

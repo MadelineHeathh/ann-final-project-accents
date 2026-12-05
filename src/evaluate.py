@@ -3,8 +3,11 @@
 All of clip accuracy, balanced accuracy, macro F1, speaker-level accuracy,
 per-gender accuracy, chance level, confusion matrix PNG and metrics JSON
 go through the same functions here so results are directly comparable.
+The four headline metrics also get 95% confidence intervals from a
+speaker-level bootstrap (see speaker_bootstrap_ci).
 """
 import json
+import warnings
 from pathlib import Path
 from collections import defaultdict
 
@@ -21,6 +24,9 @@ from sklearn.metrics import (
 )
 
 from .data import REGIONS, REGION_NAMES
+
+N_BOOTSTRAP = 1000  # resamples used for each confidence interval
+BOOTSTRAP_SEED = 0  # fixed so the intervals are reproducible
 
 
 @torch.no_grad()
@@ -70,13 +76,57 @@ def gender_accuracies(preds, labels, genders):
     return out
 
 
-def compute_metrics(probs, labels, speakers, genders, num_classes=len(REGIONS)):
+def headline_metrics(probs, labels, speakers):
+    """The four main metrics. Shared by compute_metrics and the bootstrap so
+    the point estimates and their confidence intervals use one definition."""
     preds = np.argmax(probs, axis=1)
-    metrics = {
+    return {
         "clip_accuracy": float(accuracy_score(labels, preds)),
         "balanced_accuracy": float(balanced_accuracy_score(labels, preds)),
         "macro_f1": float(f1_score(labels, preds, average="macro")),
         "speaker_accuracy": float(speaker_level_accuracy(probs, labels, speakers)),
+    }
+
+
+def speaker_bootstrap_ci(probs, labels, speakers, n_boot=N_BOOTSTRAP, seed=BOOTSTRAP_SEED):
+    """95% confidence intervals for the headline metrics, resampling speakers.
+
+    A speaker's clips are not independent (same voice, accent and recording
+    session), so we resample whole speakers rather than single clips: draw as
+    many speakers as there are, with replacement, keep all of each drawn
+    speaker's clips, and recompute the metrics. The 2.5th and 97.5th
+    percentiles over n_boot resamples give the interval.
+    """
+    rng = np.random.default_rng(seed)
+    unique_speakers = np.unique(speakers)
+    clips_of = {s: np.flatnonzero(speakers == s) for s in unique_speakers}
+
+    samples = defaultdict(list)
+    # A rare resample can miss a region entirely; sklearn warns about that
+    # (and about undefined F1 for a region never predicted). Silence those
+    # warnings here only, so 1000 resamples don't flood the output.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=UserWarning)
+        for _ in range(n_boot):
+            drawn = rng.choice(unique_speakers, size=len(unique_speakers), replace=True)
+            idx = np.concatenate([clips_of[s] for s in drawn])
+            # A new ID per draw, so a speaker drawn twice counts as two
+            # speakers in speaker_level_accuracy (which groups clips by ID).
+            boot_ids = np.repeat(np.arange(len(drawn)), [len(clips_of[s]) for s in drawn])
+            for name, value in headline_metrics(probs[idx], labels[idx], boot_ids).items():
+                samples[name].append(value)
+
+    ci = {"method": "speaker-level bootstrap", "n_bootstrap": n_boot}
+    for name, values in samples.items():
+        low, high = np.percentile(values, [2.5, 97.5])
+        ci[name] = {"low": float(low), "high": float(high)}
+    return ci
+
+
+def compute_metrics(probs, labels, speakers, genders, num_classes=len(REGIONS)):
+    preds = np.argmax(probs, axis=1)
+    metrics = {
+        **headline_metrics(probs, labels, speakers),
         "gender_accuracy": gender_accuracies(preds, labels, genders),
         "chance_level": 1.0 / num_classes,
         "n_clips": int(len(labels)),
@@ -123,6 +173,9 @@ def save_metrics_json(metrics: dict, path: Path):
 
 def evaluate_and_save(probs, labels, speakers, genders, name: str, results_dir: Path):
     metrics, preds = compute_metrics(probs, labels, speakers, genders)
+    # Only here, not in compute_metrics: train.py calls compute_metrics every
+    # epoch, and the bootstrap is only worth its cost on the final evaluation.
+    metrics["ci_95"] = speaker_bootstrap_ci(probs, labels, speakers)
     cm = save_confusion_matrix(labels, preds, results_dir / f"{name}_confusion_matrix.png", name)
     # raw counts (rows = true region, cols = predicted, in REGIONS order) so the
     # matrix can be re-plotted later without rerunning the model
