@@ -1,8 +1,11 @@
-"""Non-neural baselines: majority class, and MFCC summary stats + LogReg/SVM.
+"""
+
+Non-neural baselines: majority class, and MFCC summary stats + LogReg/SVM.
 
 Uses the exact same preprocessing (pad/crop to 4s, volume normalize) and the
 exact same evaluation protocol (src/evaluate.py) as the neural models, so
 results are directly comparable.
+
 """
 import argparse
 from pathlib import Path
@@ -34,10 +37,9 @@ from .evaluate import evaluate_and_save
 
 N_MFCC = 13
 
-
 def extract_mfcc_summary(path: str) -> np.ndarray:
     wav = load_audio(path)
-    wav = normalize_volume(wav)
+    wav = normalize_volume(wav) #rescales so a recording made quietly isn't treated differently from one made loudly
     wav = pad_or_crop(wav, NUM_SAMPLES, random_crop=False)
     mfcc = librosa.feature.mfcc(
         y=wav, sr=SAMPLE_RATE, n_mfcc=N_MFCC,
@@ -49,7 +51,6 @@ def extract_mfcc_summary(path: str) -> np.ndarray:
         [mfcc.mean(1), mfcc.std(1), delta1.mean(1), delta1.std(1), delta2.mean(1), delta2.std(1)]
     )
 
-
 def build_feature_matrix(df):
     feats = [extract_mfcc_summary(p) for p in tqdm(df.path, desc="MFCC features")]
     X = np.stack(feats)
@@ -59,12 +60,13 @@ def build_feature_matrix(df):
     return X, y, speakers, genders
 
 
+# majority baseline does not use MFCC
 def majority_baseline(train_df, eval_df, results_dir: Path, split_name: str):
-    majority_region = train_df.region.value_counts().idxmax()
-    majority_idx = REGION_TO_IDX[majority_region]
-    labels = eval_df.region.map(REGION_TO_IDX).to_numpy()
+    majority_region = train_df.region.value_counts().idxmax() #counts how many times each region appears, stores highest value region
+    majority_idx = REGION_TO_IDX[majority_region] # turns name to column number
+    labels = eval_df.region.map(REGION_TO_IDX).to_numpy() #answer key of true region of every recording 
     probs = np.zeros((len(eval_df), len(REGIONS)))
-    probs[:, majority_idx] = 1.0
+    probs[:, majority_idx] = 1.0 # returns same majority region everytime
     speakers = eval_df.speaker.to_numpy()
     genders = eval_df.gender.to_numpy()
     return evaluate_and_save(probs, labels, speakers, genders, f"majority_{split_name}", results_dir)
