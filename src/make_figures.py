@@ -1,20 +1,232 @@
-"""Generate every figure in blog_figures/ (placeholder, not yet implemented).
+"""Generate the figures in blog_figures/.
 
-Once implemented, this module will produce each figure used in the blog post.
+Each figure used in the blog post comes from one function in this file.
 Result figures are built from the saved outputs in results/ (metrics JSONs
-with confusion matrix counts, training histories); dataset figures are built
-from the TIMIT data via src.data; the architecture diagram follows src.models.
-Each figure has exactly one function below, and the README's "Figures" table
-links each file in blog_figures/ to the function that created it.
+with confusion matrix counts, training histories). Dataset figures are built
+from the TIMIT data via src.data, and the architecture diagram follows
+src.models. The README's "Figures" table links each file in blog_figures/ to
+the function that created it.
 
-Usage (once implemented):
-    python -m src.make_figures
+Implemented so far: training_curves, model_comparison, loss_curves.
+
+Usage:
+    python -m src.make_figures                          # every implemented figure
+    python -m src.make_figures --only training_curves   # one figure
+    python -m src.make_figures --demo                   # placeholder data
+
+--demo builds fake (but plausible) results in memory. It writes nothing to
+results/, and saves each figure as <name>_demo.png with a large
+"PLACEHOLDER DATA" watermark, so a demo figure can't be mistaken for a real one.
+Without --demo, a model whose results are missing is skipped with a warning.
+This file never falls back to fake data on its own.
+
+Result files this module reads from results/ (sentences defaults to "all"):
+    {model}_{sentences}_history.json          one neural training run
+    {model}_{sentences}_seed<N>_history.json  more runs of the same model
+    {baseline}_val_metrics.json                baseline validation scores + ci_95
+where model is cnn_meanpool or cnn_transformer and baseline is majority,
+mfcc_logreg or mfcc_svm.
 """
+import argparse
+import json
+import re
 from pathlib import Path
+
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 
 RESULTS_DIR = Path("results")
 FIGURES_DIR = Path("blog_figures")
 
+N_REGIONS = 7  # DR1-DR7 (DR8 is dropped). Same as len(src.data.REGIONS), hardcoded so this file doesn't import torch.
+CHANCE = 1.0 / N_REGIONS
+DEFAULT_EPOCHS = 30  # x-axis length when there's no neural history to take it from
+DPI = 200
+
+# One colorblind-safe color per model (Okabe-Ito palette), used in every figure.
+# Grey is kept for the chance line.
+MODELS = {
+    "majority":        {"label": "Majority class",               "color": "#CC79A7", "kind": "baseline"},
+    "mfcc_logreg":     {"label": "MFCC + Logistic Regression",   "color": "#E69F00", "kind": "baseline"},
+    "mfcc_svm":        {"label": "MFCC + SVM",                   "color": "#009E73", "kind": "baseline"},
+    "cnn_meanpool":    {"label": "CNN only",                     "color": "#0072B2", "kind": "neural"},
+    "cnn_transformer": {"label": "CNN + Transformer",            "color": "#D55E00", "kind": "neural"},
+}
+NEURAL = [m for m, info in MODELS.items() if info["kind"] == "neural"]
+BASELINES = [m for m, info in MODELS.items() if info["kind"] == "baseline"]
+
+CHANCE_STYLE = dict(color="grey", linestyle="--", linewidth=1.2)
+BAND_ALPHA = 0.2
+
+
+# ---------------------------------------------------------------------------
+# Loading results
+# ---------------------------------------------------------------------------
+
+def find_history_files(results_dir: Path, model: str, sentences: str = "all") -> list:
+    """All training runs of one model: {model}_{sentences}_history.json and
+    {model}_{sentences}_seed<N>_history.json. Other names (different
+    hyperparameters, checkpoints, metrics files) are deliberately not matched."""
+    pattern = re.compile(rf"^{re.escape(model)}_{re.escape(sentences)}(_seed\d+)?_history\.json$")
+    return sorted(p for p in Path(results_dir).glob("*_history.json") if pattern.match(p.name))
+
+
+def load_histories(results_dir: Path, model: str, sentences: str = "all") -> list:
+    """List of runs; each run is the list of per-epoch dicts train.py saves."""
+    runs = []
+    for path in find_history_files(results_dir, model, sentences):
+        try:
+            history = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError) as e:
+            print(f"WARNING: could not read {path} ({e}); skipping it.")
+            continue
+        if history:
+            runs.append(history)
+    lengths = {len(r) for r in runs}
+    if len(lengths) > 1:
+        print(f"NOTE: {model} runs have different lengths {sorted(lengths)} (early stopping?). "
+              f"Later epochs average only the runs that reached them.")
+    return runs
+
+
+def load_baseline_val(results_dir: Path, baseline: str):
+    """The baseline's *_val_metrics.json, or None if it doesn't exist yet."""
+    path = Path(results_dir) / f"{baseline}_val_metrics.json"
+    if not path.exists():
+        return None
+    return json.loads(path.read_text())
+
+
+def load_results(results_dir: Path, sentences: str = "all") -> dict:
+    """{"neural": {model: [runs]}, "baselines": {name: metrics}}. A model with
+    no result files is left out, with a printed warning."""
+    out = {"neural": {}, "baselines": {}}
+    for model in NEURAL:
+        runs = load_histories(results_dir, model, sentences)
+        if runs:
+            out["neural"][model] = runs
+        else:
+            print(f"WARNING: no {model}_{sentences}[_seed<N>]_history.json in {results_dir}; "
+                  f"skipping {MODELS[model]['label']}.")
+    for baseline in BASELINES:
+        metrics = load_baseline_val(results_dir, baseline)
+        if metrics is not None:
+            out["baselines"][baseline] = metrics
+        else:
+            print(f"WARNING: no {baseline}_val_metrics.json in {results_dir}; "
+                  f"skipping {MODELS[baseline]['label']}.")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Placeholder data (--demo)
+# ---------------------------------------------------------------------------
+
+def make_demo_results(n_runs: int = 3, n_epochs: int = 30, seed: int = 0) -> dict:
+    """Fake but plausible results, in the same shape load_results returns.
+    Kept in memory only: nothing is written to results/."""
+    rng = np.random.default_rng(seed)
+    epochs = np.arange(1, n_epochs + 1)
+    # (final val balanced accuracy, final train loss) for each fake neural model
+    targets = {"cnn_meanpool": (0.42, 0.95), "cnn_transformer": (0.52, 0.70)}
+    neural = {}
+    for model, (acc_end, loss_end) in targets.items():
+        runs = []
+        for _ in range(n_runs):
+            rise = 1 - np.exp(-epochs / rng.uniform(5, 8))
+            acc = CHANCE + (acc_end + rng.normal(0, 0.02) - CHANCE) * rise + rng.normal(0, 0.02, n_epochs)
+            loss = loss_end + (np.log(N_REGIONS) - loss_end) * np.exp(-epochs / rng.uniform(6, 9))
+            loss = loss + rng.normal(0, 0.03, n_epochs)
+            runs.append([
+                {"epoch": int(e), "train_loss": float(l),
+                 "val_balanced_accuracy": float(np.clip(a, 0, 1)),
+                 "val_clip_accuracy": float(np.clip(a + 0.02, 0, 1)),
+                 "epoch_time_sec": 60.0}
+                for e, l, a in zip(epochs, loss, acc)
+            ])
+        neural[model] = runs
+    # Majority class always predicts one region, so its balanced accuracy is exactly chance.
+    baseline_scores = {"majority": (CHANCE, 0.005), "mfcc_logreg": (0.29, 0.06), "mfcc_svm": (0.34, 0.06)}
+    baselines = {
+        name: {"balanced_accuracy": score,
+               "ci_95": {"balanced_accuracy": {"low": score - half, "high": score + half}}}
+        for name, (score, half) in baseline_scores.items()
+    }
+    return {"neural": neural, "baselines": baselines}
+
+
+# ---------------------------------------------------------------------------
+# Plot helpers
+# ---------------------------------------------------------------------------
+
+def mean_std_by_epoch(runs: list, key: str):
+    """Mean and sample standard deviation of `key` across runs, per epoch.
+    Runs may have different lengths (early stopping): each epoch uses the runs
+    that reached it. std is NaN where fewer than two runs exist, so no band
+    is drawn there."""
+    epochs = sorted({row["epoch"] for run in runs for row in run})
+    by_run = [{row["epoch"]: row[key] for row in run} for run in runs]
+    mean, std = [], []
+    for e in epochs:
+        values = [r[e] for r in by_run if e in r]
+        mean.append(np.mean(values))
+        std.append(np.std(values, ddof=1) if len(values) > 1 else np.nan)
+    return np.array(epochs), np.array(mean), np.array(std)
+
+
+def max_epoch(results: dict) -> int:
+    epochs = [row["epoch"] for runs in results["neural"].values() for run in runs for row in run]
+    return max(epochs) if epochs else DEFAULT_EPOCHS
+
+
+def draw_neural_curve(ax, model: str, runs: list, key: str, label=None):
+    color = MODELS[model]["color"]
+    epochs, mean, std = mean_std_by_epoch(runs, key)
+    ax.plot(epochs, mean, color=color, linewidth=2, label=label)
+    if len(runs) > 1:
+        ax.fill_between(epochs, mean - std, mean + std, color=color, alpha=BAND_ALPHA, linewidth=0)
+
+
+def draw_baseline_line(ax, baseline: str, metrics: dict, x_max: int, label=None):
+    color = MODELS[baseline]["color"]
+    score = metrics["balanced_accuracy"]
+    ax.plot([1, x_max], [score, score], color=color, linewidth=2, label=label)
+    ci = metrics.get("ci_95", {}).get("balanced_accuracy")
+    if ci is not None:
+        ax.fill_between([1, x_max], ci["low"], ci["high"], color=color, alpha=BAND_ALPHA, linewidth=0)
+    else:
+        print(f"NOTE: {baseline}_val_metrics.json has no ci_95; drawing the line without a band.")
+
+
+def add_watermark(fig):
+    fig.text(0.5, 0.5, "PLACEHOLDER DATA", fontsize=72, color="red", alpha=0.25,
+             rotation=25, ha="center", va="center", fontweight="bold", zorder=1000)
+
+
+def save(fig, out_dir: Path, name: str, demo: bool) -> Path:
+    if demo:
+        add_watermark(fig)
+        name = f"{name}_demo"
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{name}.png"
+    fig.savefig(path, dpi=DPI, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved {path}")
+    return path
+
+
+def get_results(results_dir: Path, demo: bool, sentences: str) -> dict:
+    return make_demo_results() if demo else load_results(results_dir, sentences)
+
+
+# ---------------------------------------------------------------------------
+# Figures
+# ---------------------------------------------------------------------------
 
 def plot_speakers_per_region(out_dir: Path = FIGURES_DIR) -> Path:
     """Bar chart of the number of speakers in each dialect region (DR1-DR7),
@@ -35,11 +247,47 @@ def plot_architecture_diagram(out_dir: Path = FIGURES_DIR) -> Path:
     raise NotImplementedError
 
 
-def plot_model_comparison(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR) -> Path:
-    """Bar chart comparing all models (majority, MFCC + LogReg, MFCC + SVM,
-    CNN + mean-pool, CNN + Transformer) on test metrics from the
-    *_test_metrics.json files in results/, with the chance level marked."""
-    raise NotImplementedError
+def plot_model_comparison(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR,
+                          demo: bool = False, sentences: str = "all"):
+    """All five models on one panel: validation balanced accuracy per epoch.
+
+    Neural models (cnn_meanpool, cnn_transformer): mean across runs from
+    their *_history.json files, shaded +-1 standard deviation across runs.
+    Baselines (majority, mfcc_logreg, mfcc_svm): a flat line at the
+    balanced accuracy in *_val_metrics.json, shaded with its ci_95 interval.
+    Dashed grey line = chance (1/7). Writes model_comparison.png
+    (model_comparison_demo.png with demo=True). Returns the path, or None if
+    there is no data to plot.
+    """
+    results = get_results(results_dir, demo, sentences)
+    if not results["neural"] and not results["baselines"]:
+        print("WARNING: no results found; model_comparison not made.")
+        return None
+    x_max = max_epoch(results)
+
+    fig, ax = plt.subplots(figsize=(12, 6))
+    for model in MODELS:
+        if model in results["neural"]:
+            draw_neural_curve(ax, model, results["neural"][model], "val_balanced_accuracy",
+                              label=MODELS[model]["label"])
+        elif model in results["baselines"]:
+            draw_baseline_line(ax, model, results["baselines"][model], x_max,
+                               label=f"{MODELS[model]['label']} (single score)")
+    ax.axhline(CHANCE, label="Random guessing (1 in 7)", **CHANCE_STYLE)
+
+    ax.set_xlim(1, x_max)
+    ax.set_ylim(0, 1)
+    ax.set_xlabel("Training epoch (one pass through the training data)")
+    ax.set_ylabel("Balanced accuracy on held-out speakers\n(each region counts equally)")
+    ax.set_title("Do the neural networks beat the simpler methods?", fontsize=15, loc="left")
+    ax.grid(alpha=0.3)
+    ax.spines[["top", "right"]].set_visible(False)
+
+    handles, labels = ax.get_legend_handles_labels()
+    handles += [Patch(color="grey", alpha=BAND_ALPHA)]
+    labels += ["Shaded: spread across training runs (neural)\nor 95% confidence interval (others)"]
+    ax.legend(handles, labels, loc="upper left", bbox_to_anchor=(1.01, 1), frameon=False)
+    return save(fig, out_dir, "model_comparison", demo)
 
 
 def plot_confusion_matrix(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR) -> Path:
@@ -48,13 +296,143 @@ def plot_confusion_matrix(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGUR
     raise NotImplementedError
 
 
-def plot_training_curves(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR) -> Path:
-    """Training loss and validation balanced accuracy per epoch for the
-    neural models, read from their *_history.json files in results/."""
-    raise NotImplementedError
+def plot_training_curves(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR,
+                         demo: bool = False, sentences: str = "all"):
+    """Small multiples, one panel per model on identical axes: validation
+    balanced accuracy per epoch.
+
+    Panel order: majority, MFCC + LogReg, MFCC + SVM, CNN only
+    (cnn_meanpool), CNN + Transformer. Neural panels: mean across runs from
+    the *_history.json files, shaded +-1 standard deviation (line only for a
+    single run). Baseline panels: flat line at the balanced accuracy in
+    *_val_metrics.json, shaded with its ci_95 interval. Every panel has a
+    dashed grey chance line (1/7). A model with no results is skipped with a
+    warning. Writes training_curves.png (training_curves_demo.png with
+    demo=True). Returns the path, or None if there is no data to plot.
+    """
+    results = get_results(results_dir, demo, sentences)
+    panels = [m for m in MODELS if m in results["neural"] or m in results["baselines"]]
+    if not panels:
+        print("WARNING: no results found; training_curves not made.")
+        return None
+    x_max = max_epoch(results)
+
+    ncols = 3
+    nrows = int(np.ceil((len(panels) + 1) / ncols))  # +1 cell for the legend
+    fig, axes = plt.subplots(nrows, ncols, figsize=(12, 3 * nrows), sharex=True, sharey=True,
+                             squeeze=False)
+    axes = axes.ravel()
+    for ax, model in zip(axes, panels):
+        if model in results["neural"]:
+            runs = results["neural"][model]
+            draw_neural_curve(ax, model, runs, "val_balanced_accuracy")
+            note = f"{len(runs)} training run{'s' if len(runs) != 1 else ''}"
+        else:
+            metrics = results["baselines"][model]
+            draw_baseline_line(ax, model, metrics, x_max)
+            note = "doesn't train in epochs"
+            if abs(metrics["balanced_accuracy"] - CHANCE) < 0.005:
+                note += "\n(scores the same as random guessing)"
+        ax.axhline(CHANCE, **CHANCE_STYLE)
+        ax.set_title(MODELS[model]["label"], color=MODELS[model]["color"], fontweight="bold", loc="left")
+        ax.text(0.98, 0.95, note, transform=ax.transAxes, ha="right", va="top", fontsize=8, color="dimgrey")
+        ax.set_xlim(1, x_max)
+        ax.set_ylim(0, 1)
+        ax.grid(alpha=0.3)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.tick_params(labelbottom=True, labelleft=True)
+
+    legend_ax = axes[len(panels)]
+    legend_ax.axis("off")
+    for ax in axes[len(panels) + 1:]:
+        ax.set_visible(False)
+    legend_ax.legend(
+        handles=[
+            Line2D([], [], color="black", linewidth=2),
+            Patch(color="black", alpha=BAND_ALPHA),
+            Line2D([], [], **CHANCE_STYLE),
+        ],
+        labels=[
+            "Neural nets: average over training runs\nOthers: their single score",
+            "Neural nets: spread across runs (±1 SD)\nOthers: 95% confidence interval",
+            "Random guessing (1 in 7)",
+        ],
+        loc="center", frameon=False, fontsize=10, handlelength=2.5, labelspacing=1.2,
+    )
+
+    fig.supxlabel("Training epoch (one pass through the training data)")
+    fig.supylabel("Balanced accuracy on held-out speakers\n(each region counts equally)")
+    fig.suptitle("How accurate is each model as it trains?", fontsize=15, x=0.02, ha="left")
+    fig.tight_layout()
+    return save(fig, out_dir, "training_curves", demo)
+
+
+def plot_loss_curves(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR,
+                     demo: bool = False, sentences: str = "all"):
+    """Training loss per epoch for the two neural models (cnn_meanpool,
+    cnn_transformer) on one panel: mean across runs from their
+    *_history.json files, shaded +-1 standard deviation (line only for a
+    single run). Training loss only: the histories don't record validation
+    loss. Writes loss_curves.png (loss_curves_demo.png with demo=True).
+    Returns the path, or None if there is no neural history.
+    """
+    results = get_results(results_dir, demo, sentences)
+    if not results["neural"]:
+        print("WARNING: no neural training histories found; loss_curves not made.")
+        return None
+
+    fig, ax = plt.subplots(figsize=(10, 5.5))
+    for model in NEURAL:
+        if model in results["neural"]:
+            runs = results["neural"][model]
+            draw_neural_curve(ax, model, runs, "train_loss",
+                              label=f"{MODELS[model]['label']} ({len(runs)} run{'s' if len(runs) != 1 else ''})")
+    ax.set_xlim(1, max_epoch(results))
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel("Training epoch (one pass through the training data)")
+    ax.set_ylabel("Training loss (lower = fewer mistakes\non the training recordings)")
+    ax.set_title("How quickly do the neural networks learn?", fontsize=15, loc="left")
+    ax.grid(alpha=0.3)
+    ax.spines[["top", "right"]].set_visible(False)
+    handles, labels = ax.get_legend_handles_labels()
+    handles.append(Patch(color="grey", alpha=BAND_ALPHA))
+    labels.append("Shaded: spread across runs (±1 SD)")
+    ax.legend(handles, labels, loc="upper left", bbox_to_anchor=(1.01, 1), frameon=False)
+    return save(fig, out_dir, "loss_curves", demo)
 
 
 def plot_gender_accuracy(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR) -> Path:
     """Male vs. female test accuracy for each model, from the
     "gender_accuracy" field of the *_test_metrics.json files in results/."""
     raise NotImplementedError
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+FIGURES = {
+    "training_curves": plot_training_curves,
+    "model_comparison": plot_model_comparison,
+    "loss_curves": plot_loss_curves,
+}
+
+
+def main():
+    p = argparse.ArgumentParser(description="Make the blog figures")
+    p.add_argument("--only", choices=sorted(FIGURES), help="make just this figure (default: all)")
+    p.add_argument("--demo", action="store_true",
+                   help="use fake placeholder data (watermarked, saved as *_demo.png)")
+    p.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
+    p.add_argument("--out-dir", type=Path, default=FIGURES_DIR)
+    p.add_argument("--sentences", choices=["all", "sa", "nosa"], default="all",
+                   help="which training runs to read ({model}_{sentences}_history.json)")
+    args = p.parse_args()
+
+    names = [args.only] if args.only else list(FIGURES)
+    for name in names:
+        FIGURES[name](args.results_dir, args.out_dir, demo=args.demo, sentences=args.sentences)
+
+
+if __name__ == "__main__":
+    main()

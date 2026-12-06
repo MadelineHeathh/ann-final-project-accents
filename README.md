@@ -161,9 +161,25 @@ TIMIT data via `src/data.py`; the architecture diagram follows `src/models.py`.
 
 | Figure file | What it shows | Code that generated it |
 |-------------|---------------|------------------------|
-| | | |
+| [`training_curves.png`](blog_figures/training_curves.png) | One panel per model, on identical axes: validation balanced accuracy per epoch. Neural models: mean over runs ± 1 SD; baselines: flat line with 95% CI; dashed line = chance (1/7) | [`plot_training_curves`](src/make_figures.py) |
+| [`model_comparison.png`](blog_figures/model_comparison.png) | The same data as `training_curves.png`, with all models overlaid on one panel | [`plot_model_comparison`](src/make_figures.py) |
+| [`loss_curves.png`](blog_figures/loss_curves.png) | Training loss per epoch for both neural models (mean over runs ± 1 SD) | [`plot_loss_curves`](src/make_figures.py) |
 
-*Each row will link to the function in `src/make_figures.py` that generated it.*
+```bash
+python -m src.make_figures                          # every implemented figure
+python -m src.make_figures --only training_curves   # one figure
+python -m src.make_figures --demo                   # placeholder data, for layout only
+```
+
+`--demo` draws fake data, adds a "PLACEHOLDER DATA" watermark and saves as
+`<name>_demo.png`; `blog_figures/.gitignore` keeps those files out of git.
+Without `--demo`, models whose results are missing are skipped with a
+warning. The script reads, from `results/`:
+
+- neural runs: `{model}_{sentences}_history.json` and
+  `{model}_{sentences}_seed<N>_history.json` (every matching file counts as
+  one run; `--sentences` defaults to `all`)
+- baselines: `{majority,mfcc_logreg,mfcc_svm}_val_metrics.json` (score and `ci_95`)
 
 ## Repo layout
 
