@@ -44,7 +44,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
+from matplotlib.patches import Patch, Rectangle
 
 RESULTS_DIR = Path("results")
 FIGURES_DIR = Path("blog_figures")
@@ -573,6 +573,141 @@ def plot_final_training_metrics(results_dir: Path = RESULTS_DIR, out_dir: Path =
     return save(fig, out_dir, f"final_training_metrics_{sentences}", demo)
 
 
+TABLE_METRICS = [  # (key in the metrics JSON, column header)
+    ("balanced_accuracy", "Balanced accuracy"),
+    ("speaker_accuracy", "Speaker-level accuracy"),
+    ("macro_f1", "Macro F1"),
+]
+TABLE_SETTINGS = ["all", "sa"]
+
+
+def heading(sentences: str) -> str:
+    """SENTENCE_LABELS with a capital first letter (str.capitalize would lower 'SA')."""
+    label = SENTENCE_LABELS[sentences]
+    return label[0].upper() + label[1:]
+
+
+def load_final_test_metrics(results_dir: Path, model: str, sentences: str):
+    """Test metrics of one model's FINAL run (baselines live in their own folder)."""
+    if MODELS[model]["kind"] == "baseline":
+        path = Path(results_dir) / f"baselines_{sentences}_FINAL" / f"{model}_test_metrics.json"
+    else:
+        path = Path(results_dir) / f"{final_run_name(model, sentences)}_test_metrics.json"
+    return load_json_or_warn(path)
+
+
+def make_final_results_table(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR,
+                             demo: bool = False, sentences: str = "all"):
+    """Test-set balanced accuracy, speaker-level accuracy and macro F1 (with
+    95% speaker-bootstrap CIs) for every model, all sentences and SA only side
+    by side, from the FINAL runs. Covers both settings, so --sentences is
+    ignored. Writes final_results_table.png (for the blog),
+    final_results_table.md (to paste into Markdown) and final_results_table.csv
+    (raw numbers). The best score in each column is bold."""
+    if demo:
+        print("NOTE: final_results_table has no demo mode; skipped.")
+        return None
+    data = {(m, s): load_final_test_metrics(results_dir, m, s) for m in MODELS for s in TABLE_SETTINGS}
+    rows = [m for m in MODELS if any(data[m, s] for s in TABLE_SETTINGS)]
+    if not rows:
+        print("WARNING: no FINAL test metrics found; final_results_table not made.")
+        return None
+    columns = [(s, key, header) for s in TABLE_SETTINGS for key, header in TABLE_METRICS]
+    best = {(s, key): max((data[m, s][key] for m in rows if data[m, s]), default=None)
+            for s, key, _h in columns}
+
+    def cell(m, s, key):
+        """(score, ci low, ci high) in percent, or None if the run is missing."""
+        if not data[m, s]:
+            return None
+        ci = data[m, s]["ci_95"][key]
+        return 100 * data[m, s][key], 100 * ci["low"], 100 * ci["high"]
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # CSV: one row per model, setting and metric, raw fractions
+    lines = ["model,sentences,metric,score,ci95_low,ci95_high"]
+    for m in rows:
+        for s, key, _h in columns:
+            if data[m, s]:
+                ci = data[m, s]["ci_95"][key]
+                lines.append(f"{MODELS[m]['label']},{s},{key},{data[m, s][key]:.4f},{ci['low']:.4f},{ci['high']:.4f}")
+    (out_dir / "final_results_table.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Markdown
+    head = ["Model"] + [f"{heading(s)}: {h}" for s, _k, h in columns]
+    md = ["| " + " | ".join(head) + " |", "|" + "---|" + "--:|" * len(columns)]
+    for m in rows:
+        cells = [MODELS[m]["label"]]
+        for s, key, _h in columns:
+            c = cell(m, s, key)
+            if c is None:
+                cells.append("n/a")
+                continue
+            text = f"{c[0]:.1f} [{c[1]:.1f}, {c[2]:.1f}]"
+            cells.append(f"**{text}**" if data[m, s][key] == best[s, key] else text)
+        md.append("| " + " | ".join(cells) + " |")
+    md.append("")
+    md.append(f"Test set, percent, 95% speaker-bootstrap CI in brackets; best per column in bold. "
+              f"Chance balanced accuracy is {100 * CHANCE:.1f}%.")
+    (out_dir / "final_results_table.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+
+    # PNG, drawn cell by cell for full control of the layout
+    n_rows = len(rows)
+    row_h, head_h = 0.62, 0.5  # inches
+    fig_h = 0.75 + 2 * head_h + n_rows * row_h + 0.55
+    fig = plt.figure(figsize=(13, fig_h))
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, 13)
+    ax.set_ylim(fig_h, 0)  # y grows downward, in inches
+    ax.axis("off")
+    name_w = 2.9
+    col_w = (12.7 - 0.3 - name_w) / len(columns)
+    x0 = 0.3 + name_w
+    col_x = [x0 + (i + 0.5) * col_w for i in range(len(columns))]
+
+    ax.text(0.3, 0.35, "Test-set results for every model", fontsize=15, color=TEXT_COLOR, va="center")
+    y = 0.75
+    for g, s in enumerate(TABLE_SETTINGS):  # group headers
+        left = x0 + g * len(TABLE_METRICS) * col_w
+        ax.text(left + len(TABLE_METRICS) * col_w / 2, y + head_h / 2, heading(s),
+                ha="center", va="center", fontsize=11, fontweight="bold", color=TEXT_COLOR)
+        ax.plot([left + 0.12, left + len(TABLE_METRICS) * col_w - 0.12], [y + head_h - 0.04] * 2,
+                color=TEXT_COLOR, linewidth=1)
+    y += head_h
+    ax.text(0.3, y + head_h / 2, "Model", va="center", fontsize=10, color="dimgrey")
+    for x, (_s, _k, h) in zip(col_x, columns):
+        ax.text(x, y + head_h / 2, h, ha="center", va="center", fontsize=10, color="dimgrey")
+    y += head_h
+    ax.plot([0.3, 12.7], [y, y], color=TEXT_COLOR, linewidth=1.2)
+    for r, m in enumerate(rows):
+        if r > 0 and MODELS[m]["kind"] != MODELS[rows[r - 1]]["kind"]:
+            ax.plot([0.3, 12.7], [y, y], color=TEXT_COLOR, linewidth=0.8)  # baselines | neural
+        elif r > 0:
+            ax.plot([0.3, 12.7], [y, y], color="#dddddd", linewidth=0.6)
+        mid = y + row_h / 2
+        ax.add_patch(Rectangle((0.3, mid - 0.09), 0.18, 0.18, color=MODELS[m]["color"]))
+        ax.text(0.6, mid, MODELS[m]["label"], va="center", fontsize=10.5, color=TEXT_COLOR)
+        for x, (s, key, _h) in zip(col_x, columns):
+            c = cell(m, s, key)
+            if c is None:
+                ax.text(x, mid, "n/a", ha="center", va="center", fontsize=10, color="dimgrey")
+                continue
+            is_best = data[m, s][key] == best[s, key]
+            ax.text(x, mid - 0.1, f"{c[0]:.1f}%", ha="center", va="center", fontsize=11.5,
+                    fontweight="bold" if is_best else "normal", color=TEXT_COLOR)
+            ax.text(x, mid + 0.16, f"[{c[1]:.1f}, {c[2]:.1f}]", ha="center", va="center", fontsize=8,
+                    color="dimgrey")
+        y += row_h
+    ax.plot([0.3, 12.7], [y, y], color=TEXT_COLOR, linewidth=1.2)
+    ax.text(0.3, y + 0.3,
+            f"Test set (157 unseen speakers). Brackets: 95% CI from a speaker-level bootstrap. Bold: best in column. "
+            f"Chance balanced accuracy = {100 * CHANCE:.1f}% (1 in 7).",
+            va="center", fontsize=8.5, color="dimgrey")
+    return save(fig, out_dir, "final_results_table", demo)
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -583,6 +718,7 @@ FIGURES = {
     "loss_curves": plot_loss_curves,
     "final_confusion_matrices": plot_final_confusion_matrices,
     "final_training_metrics": plot_final_training_metrics,
+    "final_results_table": make_final_results_table,
 }
 
 
