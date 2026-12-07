@@ -11,6 +11,7 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
+from sklearn.metrics import accuracy_score, balanced_accuracy_score
 
 from .data import (
     REGIONS,
@@ -90,8 +91,12 @@ def build_loaders(args):
 
 
 def train_one_epoch(model, loader, optimizer, scheduler, criterion, device, grad_clip):
+    """One pass over the training data. Returns (mean loss, accuracy, balanced
+    accuracy). The accuracies are measured on the training batches as the
+    model sees them (random crops, SpecAugment, dropout on), at no extra cost."""
     model.train()
     total_loss, n = 0.0, 0
+    all_preds, all_labels = [], []
     for mel, label, _speaker, _gender in loader:
         mel = mel.to(device)
         label = torch.as_tensor(label).to(device)
@@ -104,7 +109,10 @@ def train_one_epoch(model, loader, optimizer, scheduler, criterion, device, grad
         scheduler.step()
         total_loss += loss.item() * mel.size(0)
         n += mel.size(0)
-    return total_loss / n
+        all_preds.append(logits.argmax(dim=1).cpu())
+        all_labels.append(label.cpu())
+    preds, labels = torch.cat(all_preds).numpy(), torch.cat(all_labels).numpy()
+    return total_loss / n, accuracy_score(labels, preds), balanced_accuracy_score(labels, preds)
 
 
 def main():
@@ -142,7 +150,9 @@ def main():
 
     for epoch in range(1, args.epochs + 1):
         t0 = time.time()
-        train_loss = train_one_epoch(model, train_loader, optimizer, scheduler, criterion, device, args.grad_clip)
+        train_loss, train_acc, train_bal_acc = train_one_epoch(
+            model, train_loader, optimizer, scheduler, criterion, device, args.grad_clip
+        )
         epoch_time = time.time() - t0
         epoch_times.append(epoch_time)
 
@@ -151,16 +161,19 @@ def main():
         val_bal_acc = val_metrics["balanced_accuracy"]
 
         print(
-            f"Epoch {epoch:03d} | train_loss={train_loss:.4f} | "
+            f"Epoch {epoch:03d} | train_loss={train_loss:.4f} | train_acc={train_acc:.4f} | "
             f"val_balanced_acc={val_bal_acc:.4f} | val_clip_acc={val_metrics['clip_accuracy']:.4f} | "
-            f"time={epoch_time:.1f}s"
+            f"val_macro_f1={val_metrics['macro_f1']:.4f} | time={epoch_time:.1f}s"
         )
         history.append(
             {
                 "epoch": epoch,
                 "train_loss": train_loss,
+                "train_accuracy": float(train_acc),
+                "train_balanced_accuracy": float(train_bal_acc),
                 "val_balanced_accuracy": val_bal_acc,
                 "val_clip_accuracy": val_metrics["clip_accuracy"],
+                "val_macro_f1": val_metrics["macro_f1"],
                 "epoch_time_sec": epoch_time,
             }
         )

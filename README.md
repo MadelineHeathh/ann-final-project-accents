@@ -149,7 +149,9 @@ writes a normalized confusion matrix PNG (`<run>_confusion_matrix.png`) and a
 metrics JSON (`<run>_metrics.json`, which also stores the raw confusion
 matrix counts) to `results/`, for both the validation and test sets. Neural
 training runs also write a per-epoch history (`<run>_history.json`: train
-loss, validation balanced/clip accuracy, epoch time) to `results/`.
+loss, train accuracy and balanced accuracy (measured on the augmented training
+batches), validation balanced/clip accuracy and macro F1, epoch time) to
+`results/`.
 
 ## Figures
 
@@ -164,6 +166,8 @@ TIMIT data via `src/data.py`; the architecture diagram follows `src/models.py`.
 | [`training_curves.png`](blog_figures/training_curves.png) | One panel per model, on identical axes: validation balanced accuracy per epoch. Neural models: mean over runs ± 1 SD; baselines: flat line with 95% CI; dashed line = chance (1/7) | [`plot_training_curves`](src/make_figures.py) |
 | [`model_comparison.png`](blog_figures/model_comparison.png) | The same data as `training_curves.png`, with all models overlaid on one panel | [`plot_model_comparison`](src/make_figures.py) |
 | [`loss_curves.png`](blog_figures/loss_curves.png) | Training loss per epoch for both neural models (mean over runs ± 1 SD) | [`plot_loss_curves`](src/make_figures.py) |
+| [`final_confusion_matrices_all.png`](blog_figures/final_confusion_matrices_all.png), [`final_confusion_matrices_sa.png`](blog_figures/final_confusion_matrices_sa.png) | Test-set confusion matrices (row-normalized, %) of the FINAL CNN only and CNN + Transformer runs, all sentences / SA only | [`plot_final_confusion_matrices`](src/make_figures.py) |
+| [`final_training_metrics_all.png`](blog_figures/final_training_metrics_all.png), [`final_training_metrics_sa.png`](blog_figures/final_training_metrics_sa.png) | Per model: training accuracy, validation balanced accuracy and validation macro F1 per epoch, with the MFCC + LogReg baseline (95% CI) and chance as flat lines, and the kept epoch marked | [`plot_final_training_metrics`](src/make_figures.py) |
 
 ```bash
 python -m src.make_figures                          # every implemented figure
@@ -180,6 +184,13 @@ warning. The script reads, from `results/`:
   `{model}_{sentences}_seed<N>_history.json` (every matching file counts as
   one run; `--sentences` defaults to `all`)
 - baselines: `{majority,mfcc_logreg,mfcc_svm}_val_metrics.json` (score and `ci_95`)
+- the two `final_*` figures instead read the FINAL runs:
+  `{model}_{sentences}_FINAL_history.json` / `_test_metrics.json` and
+  `baselines_{sentences}_FINAL/mfcc_logreg_val_metrics.json`. They were made with
+  `python -m src.train --model <cnn_meanpool|cnn_transformer> --sentences <all|sa> --epochs 50 --patience 50 --run-name <model>_<sentences>_FINAL`
+  and `python -m src.baselines --which all --sentences <all|sa> --results-dir results/baselines_<sentences>_FINAL`;
+  draw them with `python -m src.make_figures --only final_training_metrics --sentences <all|sa>`
+  (likewise `final_confusion_matrices`).
 
 ## Repo layout
 

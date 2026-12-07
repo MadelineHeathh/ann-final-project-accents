@@ -7,7 +7,14 @@ from the TIMIT data via src.data, and the architecture diagram follows
 src.models. The README's "Figures" table links each file in blog_figures/ to
 the function that created it.
 
-Implemented so far: training_curves, model_comparison, loss_curves.
+Implemented so far: training_curves, model_comparison, loss_curves,
+final_confusion_matrices, final_training_metrics. The two final_* figures
+read the *_FINAL runs (see the "FINAL runs" section below); make them for
+both sentence settings with:
+    python -m src.make_figures --only final_confusion_matrices --sentences all
+    python -m src.make_figures --only final_confusion_matrices --sentences sa
+    python -m src.make_figures --only final_training_metrics --sentences all
+    python -m src.make_figures --only final_training_metrics --sentences sa
 
 Usage:
     python -m src.make_figures                          # every implemented figure
@@ -408,6 +415,158 @@ def plot_gender_accuracy(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURE
 
 
 # ---------------------------------------------------------------------------
+# FINAL runs (the four runs reported in the blog)
+# ---------------------------------------------------------------------------
+# train.py runs named {model}_{sentences}_FINAL, and baselines run with
+# --results-dir results/baselines_{sentences}_FINAL. Made by:
+#   python -m src.train --model <model> --sentences <all|sa> --epochs 50 --patience 50 \
+#       --run-name <model>_<sentences>_FINAL
+#   python -m src.baselines --which all --sentences <all|sa> --results-dir results/baselines_<all|sa>_FINAL
+
+REGION_LABELS = [  # DR1-DR7, same order as src.data.REGIONS
+    "DR1\nNew England", "DR2\nNorthern", "DR3\nNorth Midland", "DR4\nSouth Midland",
+    "DR5\nSouthern", "DR6\nNew York City", "DR7\nWestern",
+]
+SENTENCE_LABELS = {"all": "all sentences", "sa": "SA sentences only", "nosa": "SI + SX sentences"}
+# One line style per metric; color stays the model's color (identity = model).
+FINAL_METRICS = [
+    ("train_accuracy", "Training accuracy", ":"),
+    ("val_balanced_accuracy", "Validation balanced accuracy", "-"),
+    ("val_macro_f1", "Validation macro F1", "--"),
+]
+TEXT_COLOR = "#222222"
+LABEL_BOX = dict(facecolor="white", edgecolor="none", alpha=0.85, pad=1.5)  # keeps labels legible over bands
+
+
+def final_run_name(model: str, sentences: str) -> str:
+    return f"{model}_{sentences}_FINAL"
+
+
+def load_json_or_warn(path: Path):
+    path = Path(path)
+    if not path.exists():
+        print(f"WARNING: {path} not found.")
+        return None
+    return json.loads(path.read_text())
+
+
+def plot_final_confusion_matrices(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR,
+                                  demo: bool = False, sentences: str = "all"):
+    """Test-set confusion matrices of the FINAL CNN only and CNN + Transformer
+    runs, side by side. Rows = true region, columns = predicted region; each row
+    is normalized to the share of that region's test clips, so the diagonal is
+    each region's recall. Read from {model}_{sentences}_FINAL_test_metrics.json.
+    Writes final_confusion_matrices_{sentences}.png."""
+    if demo:
+        print("NOTE: final_confusion_matrices has no demo mode; skipped.")
+        return None
+    metrics = {m: load_json_or_warn(Path(results_dir) / f"{final_run_name(m, sentences)}_test_metrics.json")
+               for m in NEURAL}
+    metrics = {m: v for m, v in metrics.items() if v is not None}
+    if not metrics:
+        print("WARNING: no FINAL test metrics found; final_confusion_matrices not made.")
+        return None
+
+    fig, axes = plt.subplots(1, len(metrics), figsize=(6.5 * len(metrics), 6.6),
+                             squeeze=False, constrained_layout=True)
+    for ax, (model, m) in zip(axes[0], metrics.items()):
+        cm = np.array(m["confusion_matrix"], dtype=float)
+        cm_pct = 100 * cm / cm.sum(axis=1, keepdims=True).clip(min=1)
+        im = ax.imshow(cm_pct, cmap="Blues", vmin=0, vmax=100)
+        for i in range(N_REGIONS):
+            for j in range(N_REGIONS):
+                ax.text(j, i, f"{cm_pct[i, j]:.0f}", ha="center", va="center", fontsize=8,
+                        color="white" if cm_pct[i, j] > 50 else TEXT_COLOR)
+        ax.set_xticks(range(N_REGIONS), REGION_LABELS, rotation=45, ha="right", fontsize=8)
+        ax.set_yticks(range(N_REGIONS), REGION_LABELS, fontsize=8)
+        ax.set_xlabel("Predicted region")
+        ax.set_ylabel("True region")
+        ci = m["ci_95"]["balanced_accuracy"]
+        ax.set_title(
+            f"{MODELS[model]['label']}\n"
+            f"test balanced accuracy {m['balanced_accuracy']:.1%} (95% CI {ci['low']:.1%}–{ci['high']:.1%})",
+            loc="left", fontsize=11, color=TEXT_COLOR,
+        )
+    fig.colorbar(im, ax=axes[0].tolist(), shrink=0.75, label="% of the true region's test clips")
+    fig.suptitle(f"Which regions get confused? Held-out test speakers, {SENTENCE_LABELS[sentences]}",
+                 fontsize=14, x=0.01, ha="left")
+    return save(fig, out_dir, f"final_confusion_matrices_{sentences}", demo)
+
+
+def plot_final_training_metrics(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR,
+                                demo: bool = False, sentences: str = "all"):
+    """One panel per neural model (FINAL run): training accuracy, validation
+    balanced accuracy and validation macro F1 per epoch, from
+    {model}_{sentences}_FINAL_history.json. Training accuracy is measured on the
+    augmented training batches during the epoch. Flat reference lines: the MFCC +
+    Logistic Regression baseline's validation balanced accuracy (with its 95% CI)
+    from results/baselines_{sentences}_FINAL/, and chance (1/7). A ring marks the
+    epoch whose weights were kept (best validation balanced accuracy). Writes
+    final_training_metrics_{sentences}.png."""
+    if demo:
+        print("NOTE: final_training_metrics has no demo mode; skipped.")
+        return None
+    histories = {m: load_json_or_warn(Path(results_dir) / f"{final_run_name(m, sentences)}_history.json")
+                 for m in NEURAL}
+    histories = {m: h for m, h in histories.items() if h}
+    if not histories:
+        print("WARNING: no FINAL histories found; final_training_metrics not made.")
+        return None
+    baseline = load_json_or_warn(Path(results_dir) / f"baselines_{sentences}_FINAL" / "mfcc_logreg_val_metrics.json")
+
+    fig, axes = plt.subplots(1, len(histories), figsize=(6.5 * len(histories), 5.2), sharey=True,
+                             squeeze=False, constrained_layout=True)
+    for ax, (model, history) in zip(axes[0], histories.items()):
+        color = MODELS[model]["color"]
+        epochs = [row["epoch"] for row in history]
+        x_max = max(epochs)
+        if baseline is not None:
+            score, ci = baseline["balanced_accuracy"], baseline["ci_95"]["balanced_accuracy"]
+            ax.fill_between([1, x_max], ci["low"], ci["high"], color=MODELS["mfcc_logreg"]["color"],
+                            alpha=BAND_ALPHA, linewidth=0)
+            ax.plot([1, x_max], [score, score], color=MODELS["mfcc_logreg"]["color"], linewidth=2)
+            ax.text(x_max, ci["high"] + 0.012, "MFCC + LogReg", ha="right", va="bottom", fontsize=8,
+                    color=TEXT_COLOR, bbox=LABEL_BOX)
+        ax.axhline(CHANCE, **CHANCE_STYLE)
+        ax.text(x_max, CHANCE - 0.012, "chance", ha="right", va="top", fontsize=8, color="dimgrey",
+                bbox=LABEL_BOX)
+        for key, _label, style in FINAL_METRICS:
+            ax.plot(epochs, [row[key] for row in history], color=color, linestyle=style, linewidth=2)
+        best = max(history, key=lambda row: row["val_balanced_accuracy"])
+        ax.plot(best["epoch"], best["val_balanced_accuracy"], "o", markersize=9, markerfacecolor="white",
+                markeredgecolor=color, markeredgewidth=2, zorder=5)
+        # keep the label inside the panel when the kept epoch is near either edge
+        where = best["epoch"] / x_max
+        ha = "left" if where < 0.15 else "right" if where > 0.85 else "center"
+        ax.annotate(f"kept: epoch {best['epoch']}", (best["epoch"], best["val_balanced_accuracy"]),
+                    xytext=(0, 12), textcoords="offset points", ha=ha, fontsize=8, color=TEXT_COLOR,
+                    bbox=LABEL_BOX)
+        ax.set_title(MODELS[model]["label"], loc="left", fontsize=12, fontweight="bold", color=TEXT_COLOR)
+        ax.set_xlim(1, x_max)
+        ax.set_ylim(0, 1)
+        ax.set_xlabel("Training epoch")
+        ax.grid(alpha=0.3)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.tick_params(labelleft=True)
+    axes[0][0].set_ylabel("Score (0–1)")
+
+    handles = [Line2D([], [], color=TEXT_COLOR, linestyle=style, linewidth=2) for _k, _l, style in FINAL_METRICS]
+    labels = [label for _k, label, _s in FINAL_METRICS]
+    if baseline is not None:
+        handles.append((Patch(color=MODELS["mfcc_logreg"]["color"], alpha=BAND_ALPHA),
+                        Line2D([], [], color=MODELS["mfcc_logreg"]["color"], linewidth=2)))
+        labels.append("MFCC + LogReg baseline\n(validation balanced accuracy, 95% CI)")
+    handles += [Line2D([], [], **CHANCE_STYLE),
+                Line2D([], [], marker="o", linestyle="", markerfacecolor="white", markeredgecolor=TEXT_COLOR,
+                       markeredgewidth=2, markersize=8)]
+    labels += ["Chance (1 in 7)", "Epoch whose weights were kept"]
+    fig.legend(handles, labels, loc="outside lower center", ncol=3, frameon=False, fontsize=9)
+    fig.suptitle(f"Learning the training set vs. generalizing to new speakers ({SENTENCE_LABELS[sentences]})",
+                 fontsize=14, x=0.01, ha="left")
+    return save(fig, out_dir, f"final_training_metrics_{sentences}", demo)
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -415,6 +574,8 @@ FIGURES = {
     "training_curves": plot_training_curves,
     "model_comparison": plot_model_comparison,
     "loss_curves": plot_loss_curves,
+    "final_confusion_matrices": plot_final_confusion_matrices,
+    "final_training_metrics": plot_final_training_metrics,
 }
 
 
