@@ -462,15 +462,14 @@ def plot_final_confusion_matrices(results_dir: Path = RESULTS_DIR, out_dir: Path
 
 def plot_final_training_metrics(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR,
                                 demo: bool = False, sentences: str = "all"):
-    """One panel per neural model (FINAL run): training accuracy, validation
-    balanced accuracy and validation macro F1 per epoch, from
-    {model}_{sentences}_FINAL_history.json. Training accuracy is measured on the
-    augmented training batches during the epoch. Flat reference lines: each
-    baseline's validation balanced accuracy from results/baselines_{sentences}_FINAL/
-    (MFCC + LogReg and MFCC + SVM with their 95% CIs; the majority class, whose
-    balanced accuracy is exactly chance, 1/7, so it shares the chance line). A ring
-    marks the epoch whose weights were kept (best validation balanced accuracy).
-    Writes final_training_metrics_{sentences}.png."""
+    """The memorization story. One panel per neural model (FINAL run): training
+    accuracy, validation balanced accuracy and validation macro F1 per epoch, from
+    {model}_{sentences}_FINAL_history.json, with the gap between training accuracy
+    and validation balanced accuracy shaded. Training accuracy is measured on the
+    augmented training batches during the epoch. Chance (1/7) is the only
+    reference line: the baselines are compared on the test set in
+    final_test_comparison. A ring marks the epoch whose weights were kept (best
+    validation balanced accuracy). Writes final_training_metrics_{sentences}.png."""
     if demo:
         print("NOTE: final_training_metrics has no demo mode; skipped.")
         return None
@@ -480,39 +479,32 @@ def plot_final_training_metrics(results_dir: Path = RESULTS_DIR, out_dir: Path =
     if not histories:
         print("WARNING: no FINAL histories found; final_training_metrics not made.")
         return None
-    baseline_dir = Path(results_dir) / f"baselines_{sentences}_FINAL"
-    baselines = {b: load_json_or_warn(baseline_dir / f"{b}_val_metrics.json") for b in BASELINES}
-    baselines = {b: m for b, m in baselines.items() if m}
-    # Always predicting one region scores exactly 1/7 balanced accuracy, so the
-    # majority baseline and chance are one line, drawn in the baseline's color.
-    chance_style = dict(CHANCE_STYLE, color=MODELS["majority"]["color"]) if "majority" in baselines else CHANCE_STYLE
-    band_baselines = [b for b in ("mfcc_logreg", "mfcc_svm") if b in baselines]
 
-    fig, axes = plt.subplots(1, len(histories), figsize=(6.5 * len(histories), 5.2), sharey=True,
+    fig, axes = plt.subplots(1, len(histories), figsize=(6.5 * len(histories), 5.0), sharey=True,
                              squeeze=False, constrained_layout=True)
     for ax, (model, history) in zip(axes[0], histories.items()):
         color = MODELS[model]["color"]
         epochs = [row["epoch"] for row in history]
         x_max = max(epochs)
-        # The baselines all land within a few points of each other, so they are
-        # named in the legend rather than labeled in the panel (labels would collide).
-        for b in band_baselines:
-            score, ci = baselines[b]["balanced_accuracy"], baselines[b]["ci_95"]["balanced_accuracy"]
-            b_color = MODELS[b]["color"]
-            ax.fill_between([1, x_max], ci["low"], ci["high"], color=b_color, alpha=BAND_ALPHA, linewidth=0)
-            ax.plot([1, x_max], [score, score], color=b_color, linewidth=1.6)
-        ax.axhline(CHANCE, **chance_style)
+        train = np.array([row["train_accuracy"] for row in history])
+        val = np.array([row["val_balanced_accuracy"] for row in history])
+        ax.fill_between(epochs, val, train, where=train >= val, interpolate=True, color=color,
+                        alpha=0.10, linewidth=0)
+        ax.axhline(CHANCE, **CHANCE_STYLE)
         for key, _label, style in FINAL_METRICS:
             ax.plot(epochs, [row[key] for row in history], color=color, linestyle=style, linewidth=2)
+        # name the shaded gap where it is widest
+        widest = int(np.argmax(train - val))
+        ax.text(epochs[widest] - 0.5, (train[widest] + val[widest]) / 2, "memorization\ngap", ha="right",
+                va="center", fontsize=9, color=TEXT_COLOR, style="italic")
         best = max(history, key=lambda row: row["val_balanced_accuracy"])
         ax.plot(best["epoch"], best["val_balanced_accuracy"], "o", markersize=9, markerfacecolor="white",
                 markeredgecolor=color, markeredgewidth=2, zorder=5)
-        # keep the label inside the panel when the kept epoch is near either edge
-        where = best["epoch"] / x_max
+        where = best["epoch"] / x_max  # keep the label inside the panel near either edge
         ha = "left" if where < 0.15 else "right" if where > 0.85 else "center"
         ax.annotate(f"kept: epoch {best['epoch']}", (best["epoch"], best["val_balanced_accuracy"]),
-                    xytext=(0, 12), textcoords="offset points", ha=ha, fontsize=8, color=TEXT_COLOR,
-                    bbox=LABEL_BOX)
+                    xytext=(0, 12), textcoords="offset points", ha=ha, fontsize=8,
+                    color=TEXT_COLOR, bbox=LABEL_BOX)
         ax.set_title(MODELS[model]["label"], loc="left", fontsize=12, fontweight="bold", color=TEXT_COLOR)
         ax.set_xlim(1, x_max)
         ax.set_ylim(0, 1)
@@ -524,20 +516,75 @@ def plot_final_training_metrics(results_dir: Path = RESULTS_DIR, out_dir: Path =
 
     handles = [Line2D([], [], color=TEXT_COLOR, linestyle=style, linewidth=2) for _k, _l, style in FINAL_METRICS]
     labels = [label for _k, label, _s in FINAL_METRICS]
-    short = {"mfcc_logreg": "MFCC + LogReg", "mfcc_svm": "MFCC + SVM"}
-    for b in band_baselines:
-        handles.append((Patch(color=MODELS[b]["color"], alpha=BAND_ALPHA),
-                        Line2D([], [], color=MODELS[b]["color"], linewidth=1.6)))
-        labels.append(f"{short[b]} baseline\n(val. balanced accuracy, 95% CI)")
-    handles += [Line2D([], [], **chance_style),
+    handles += [Line2D([], [], **CHANCE_STYLE),
                 Line2D([], [], marker="o", linestyle="", markerfacecolor="white", markeredgecolor=TEXT_COLOR,
                        markeredgewidth=2, markersize=8)]
-    labels += ["Majority-class baseline = chance\n(1 in 7)" if "majority" in baselines else "Chance (1 in 7)",
-               "Epoch whose weights were kept"]
-    fig.legend(handles, labels, loc="outside lower center", ncol=4, frameon=False, fontsize=9)
-    fig.suptitle(f"Learning the training set vs. generalizing to new speakers ({SENTENCE_LABELS[sentences]})",
+    labels += ["Chance (1 in 7)", "Epoch whose weights were kept"]
+    fig.legend(handles, labels, loc="outside lower center", ncol=5, frameon=False, fontsize=9)
+    fig.suptitle(f"Training accuracy climbs; accuracy on new speakers barely moves ({SENTENCE_LABELS[sentences]})",
                  fontsize=14, x=0.01, ha="left")
     return save(fig, out_dir, f"final_training_metrics_{sentences}", demo)
+
+
+BASELINE_GREY = "#8C8C8C"  # baselines recede so the two neural models stand out
+
+
+def plot_final_test_comparison(results_dir: Path = RESULTS_DIR, out_dir: Path = FIGURES_DIR,
+                               demo: bool = False, sentences: str = "all"):
+    """The comparison with the baselines. Test-set balanced accuracy of every
+    model (dot) with its 95% speaker-bootstrap CI (bar), all sentences and SA
+    only side by side, from the same FINAL *_test_metrics.json files as
+    final_results_table. Neural models in their colors, baselines in grey, chance
+    as a dashed line. Covers both settings, so --sentences is ignored. Writes
+    final_test_comparison.png."""
+    if demo:
+        print("NOTE: final_test_comparison has no demo mode; skipped.")
+        return None
+    order = NEURAL[::-1] + ["mfcc_logreg", "mfcc_svm", "majority"]  # top to bottom
+    data = {(m, s): load_final_test_metrics(results_dir, m, s) for m in order for s in TABLE_SETTINGS}
+    rows = [m for m in order if any(data[m, s] for s in TABLE_SETTINGS)]
+    if not rows:
+        print("WARNING: no FINAL test metrics found; final_test_comparison not made.")
+        return None
+    # leave a half-row gap between the neural models and the baselines
+    y_of, y = {}, 0.0
+    for i, m in enumerate(rows):
+        if i > 0 and MODELS[m]["kind"] != MODELS[rows[i - 1]]["kind"]:
+            y += 0.5
+        y_of[m] = y
+        y += 1
+
+    fig, axes = plt.subplots(1, len(TABLE_SETTINGS), figsize=(12, 1.0 + 0.62 * y), sharey=True,
+                             squeeze=False, constrained_layout=True)
+    for ax, s in zip(axes[0], TABLE_SETTINGS):
+        ax.axvline(100 * CHANCE, **CHANCE_STYLE)
+        ax.text(100 * CHANCE, -0.75, " chance", fontsize=8, color="dimgrey", va="center")
+        for m in rows:
+            if not data[m, s]:
+                continue
+            color = MODELS[m]["color"] if MODELS[m]["kind"] == "neural" else BASELINE_GREY
+            score = 100 * data[m, s]["balanced_accuracy"]
+            ci = data[m, s]["ci_95"]["balanced_accuracy"]
+            lo, hi = 100 * ci["low"], 100 * ci["high"]
+            ax.plot([lo, hi], [y_of[m]] * 2, color=color, linewidth=2.5, solid_capstyle="round")
+            ax.plot(score, y_of[m], "o", markersize=10, color=color, markeredgecolor="white",
+                    markeredgewidth=2, zorder=5)
+            ax.text(max(hi, score + 0.4) + 0.6, y_of[m], f"{score:.1f}%", va="center", fontsize=9.5,
+                    color=TEXT_COLOR, fontweight="bold" if MODELS[m]["kind"] == "neural" else "normal")
+        ax.set_title(heading(s), loc="left", fontsize=12, fontweight="bold", color=TEXT_COLOR)
+        ax.set_xlim(5, 32)
+        ax.set_ylim(y - 0.4, -1.1)
+        ax.set_xlabel("Test balanced accuracy (%)")
+        ax.grid(axis="x", alpha=0.3)
+        ax.spines[["top", "right", "left"]].set_visible(False)
+        ax.tick_params(axis="y", length=0)
+    axes[0][0].set_yticks([y_of[m] for m in rows], [MODELS[m]["label"] for m in rows], fontsize=10.5)
+    fig.suptitle("How each model does on held-out test speakers", fontsize=14, x=0.01, ha="left")
+    fig.text(0.01, -0.02,
+             "Dot: test balanced accuracy. Bar: 95% CI from a speaker-level bootstrap (157 test speakers). "
+             "The majority class always guesses one region, so it scores exactly chance.",
+             fontsize=8.5, color="dimgrey", ha="left", va="top")
+    return save(fig, out_dir, "final_test_comparison", demo)
 
 
 TABLE_METRICS = [  # (key in the metrics JSON, column header)
@@ -686,6 +733,7 @@ FIGURES = {
     "final_confusion_matrices": plot_final_confusion_matrices,
     "final_training_metrics": plot_final_training_metrics,
     "final_results_table": make_final_results_table,
+    "final_test_comparison": plot_final_test_comparison,
 }
 
 
