@@ -1,39 +1,6 @@
-"""Generate the figures in blog_figures/.
 
-Each figure used in the blog post comes from one function in this file.
-Result figures are built from the saved outputs in results/ (metrics JSONs
-with confusion matrix counts, training histories). Dataset figures are built
-from the TIMIT data via src.data, and the architecture diagram follows
-src.models. The README's "Figures" table links each file in blog_figures/ to
-the function that created it.
+#we used ai to generate nice figures
 
-Implemented so far: training_curves, model_comparison, loss_curves,
-final_confusion_matrices, final_training_metrics. The two final_* figures
-read the *_FINAL runs (see the "FINAL runs" section below); make them for
-both sentence settings with:
-    python -m src.make_figures --only final_confusion_matrices --sentences all
-    python -m src.make_figures --only final_confusion_matrices --sentences sa
-    python -m src.make_figures --only final_training_metrics --sentences all
-    python -m src.make_figures --only final_training_metrics --sentences sa
-
-Usage:
-    python -m src.make_figures                          # every implemented figure
-    python -m src.make_figures --only training_curves   # one figure
-    python -m src.make_figures --demo                   # placeholder data
-
---demo builds fake (but plausible) results in memory. It writes nothing to
-results/, and saves each figure as <name>_demo.png with a large
-"PLACEHOLDER DATA" watermark, so a demo figure can't be mistaken for a real one.
-Without --demo, a model whose results are missing is skipped with a warning.
-This file never falls back to fake data on its own.
-
-Result files this module reads from results/ (sentences defaults to "all"):
-    {model}_{sentences}_history.json          one neural training run
-    {model}_{sentences}_seed<N>_history.json  more runs of the same model
-    {baseline}_val_metrics.json                baseline validation scores + ci_95
-where model is cnn_meanpool or cnn_transformer and baseline is majority,
-mfcc_logreg or mfcc_svm.
-"""
 import argparse
 import json
 import re
