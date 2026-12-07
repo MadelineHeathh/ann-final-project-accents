@@ -498,11 +498,12 @@ def plot_final_training_metrics(results_dir: Path = RESULTS_DIR, out_dir: Path =
     """One panel per neural model (FINAL run): training accuracy, validation
     balanced accuracy and validation macro F1 per epoch, from
     {model}_{sentences}_FINAL_history.json. Training accuracy is measured on the
-    augmented training batches during the epoch. Flat reference lines: the MFCC +
-    Logistic Regression baseline's validation balanced accuracy (with its 95% CI)
-    from results/baselines_{sentences}_FINAL/, and chance (1/7). A ring marks the
-    epoch whose weights were kept (best validation balanced accuracy). Writes
-    final_training_metrics_{sentences}.png."""
+    augmented training batches during the epoch. Flat reference lines: each
+    baseline's validation balanced accuracy from results/baselines_{sentences}_FINAL/
+    (MFCC + LogReg and MFCC + SVM with their 95% CIs; the majority class, whose
+    balanced accuracy is exactly chance, 1/7, so it shares the chance line). A ring
+    marks the epoch whose weights were kept (best validation balanced accuracy).
+    Writes final_training_metrics_{sentences}.png."""
     if demo:
         print("NOTE: final_training_metrics has no demo mode; skipped.")
         return None
@@ -512,7 +513,13 @@ def plot_final_training_metrics(results_dir: Path = RESULTS_DIR, out_dir: Path =
     if not histories:
         print("WARNING: no FINAL histories found; final_training_metrics not made.")
         return None
-    baseline = load_json_or_warn(Path(results_dir) / f"baselines_{sentences}_FINAL" / "mfcc_logreg_val_metrics.json")
+    baseline_dir = Path(results_dir) / f"baselines_{sentences}_FINAL"
+    baselines = {b: load_json_or_warn(baseline_dir / f"{b}_val_metrics.json") for b in BASELINES}
+    baselines = {b: m for b, m in baselines.items() if m}
+    # Always predicting one region scores exactly 1/7 balanced accuracy, so the
+    # majority baseline and chance are one line, drawn in the baseline's color.
+    chance_style = dict(CHANCE_STYLE, color=MODELS["majority"]["color"]) if "majority" in baselines else CHANCE_STYLE
+    band_baselines = [b for b in ("mfcc_logreg", "mfcc_svm") if b in baselines]
 
     fig, axes = plt.subplots(1, len(histories), figsize=(6.5 * len(histories), 5.2), sharey=True,
                              squeeze=False, constrained_layout=True)
@@ -520,16 +527,14 @@ def plot_final_training_metrics(results_dir: Path = RESULTS_DIR, out_dir: Path =
         color = MODELS[model]["color"]
         epochs = [row["epoch"] for row in history]
         x_max = max(epochs)
-        if baseline is not None:
-            score, ci = baseline["balanced_accuracy"], baseline["ci_95"]["balanced_accuracy"]
-            ax.fill_between([1, x_max], ci["low"], ci["high"], color=MODELS["mfcc_logreg"]["color"],
-                            alpha=BAND_ALPHA, linewidth=0)
-            ax.plot([1, x_max], [score, score], color=MODELS["mfcc_logreg"]["color"], linewidth=2)
-            ax.text(x_max, ci["high"] + 0.012, "MFCC + LogReg", ha="right", va="bottom", fontsize=8,
-                    color=TEXT_COLOR, bbox=LABEL_BOX)
-        ax.axhline(CHANCE, **CHANCE_STYLE)
-        ax.text(x_max, CHANCE - 0.012, "chance", ha="right", va="top", fontsize=8, color="dimgrey",
-                bbox=LABEL_BOX)
+        # The baselines all land within a few points of each other, so they are
+        # named in the legend rather than labeled in the panel (labels would collide).
+        for b in band_baselines:
+            score, ci = baselines[b]["balanced_accuracy"], baselines[b]["ci_95"]["balanced_accuracy"]
+            b_color = MODELS[b]["color"]
+            ax.fill_between([1, x_max], ci["low"], ci["high"], color=b_color, alpha=BAND_ALPHA, linewidth=0)
+            ax.plot([1, x_max], [score, score], color=b_color, linewidth=1.6)
+        ax.axhline(CHANCE, **chance_style)
         for key, _label, style in FINAL_METRICS:
             ax.plot(epochs, [row[key] for row in history], color=color, linestyle=style, linewidth=2)
         best = max(history, key=lambda row: row["val_balanced_accuracy"])
@@ -552,15 +557,17 @@ def plot_final_training_metrics(results_dir: Path = RESULTS_DIR, out_dir: Path =
 
     handles = [Line2D([], [], color=TEXT_COLOR, linestyle=style, linewidth=2) for _k, _l, style in FINAL_METRICS]
     labels = [label for _k, label, _s in FINAL_METRICS]
-    if baseline is not None:
-        handles.append((Patch(color=MODELS["mfcc_logreg"]["color"], alpha=BAND_ALPHA),
-                        Line2D([], [], color=MODELS["mfcc_logreg"]["color"], linewidth=2)))
-        labels.append("MFCC + LogReg baseline\n(validation balanced accuracy, 95% CI)")
-    handles += [Line2D([], [], **CHANCE_STYLE),
+    short = {"mfcc_logreg": "MFCC + LogReg", "mfcc_svm": "MFCC + SVM"}
+    for b in band_baselines:
+        handles.append((Patch(color=MODELS[b]["color"], alpha=BAND_ALPHA),
+                        Line2D([], [], color=MODELS[b]["color"], linewidth=1.6)))
+        labels.append(f"{short[b]} baseline\n(val. balanced accuracy, 95% CI)")
+    handles += [Line2D([], [], **chance_style),
                 Line2D([], [], marker="o", linestyle="", markerfacecolor="white", markeredgecolor=TEXT_COLOR,
                        markeredgewidth=2, markersize=8)]
-    labels += ["Chance (1 in 7)", "Epoch whose weights were kept"]
-    fig.legend(handles, labels, loc="outside lower center", ncol=3, frameon=False, fontsize=9)
+    labels += ["Majority-class baseline = chance\n(1 in 7)" if "majority" in baselines else "Chance (1 in 7)",
+               "Epoch whose weights were kept"]
+    fig.legend(handles, labels, loc="outside lower center", ncol=4, frameon=False, fontsize=9)
     fig.suptitle(f"Learning the training set vs. generalizing to new speakers ({SENTENCE_LABELS[sentences]})",
                  fontsize=14, x=0.01, ha="left")
     return save(fig, out_dir, f"final_training_metrics_{sentences}", demo)
