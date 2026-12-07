@@ -7,7 +7,7 @@ it against a CNN-only model (same CNN, mean pooling instead of the
 transformer) and non-neural baselines (majority class, MFCC features with
 logistic regression or an SVM).
 
-**Blog post:** BLOG_LINK_HERE
+**Blog post:** https://docs.google.com/document/d/1o8-sThRMyaaJ4LDXNum43DJnjWPonvRtmGcRpMPSzzI/edit?usp=sharing
 
 ## Dataset
 
